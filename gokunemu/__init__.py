@@ -2,6 +2,7 @@
 import numpy as np
 from .mfbox import gokunet_df_ratio
 from importlib.resources import files
+import warnings
 
 def sigmoid_ramp(x, x_start, x_end, sharpness=10):
     """Smooth transition from 0 to 1 over [x_start, x_end] using a sigmoid."""
@@ -31,45 +32,85 @@ def _interpolate_redshifts(z_bins, values, redshifts):
     )
 
 
+# Model variants: checkpoint prefix under models/, input-limits file and the
+# L1-L2 sigmoid sharpness chosen by leave-one-out cross-validation.
+VARIANTS = {
+    "combined": {"prefix": "", "bounds": "W", "sharpness": 3},  # GokuNEmu (W + N data)
+    "W": {"prefix": "W_", "bounds": "W", "sharpness": 4},       # GokuNEmu-W
+    "N": {"prefix": "N_", "bounds": "N", "sharpness": 6},       # GokuNEmu-N
+}
+
+
+def _normalize_variant(variant):
+    """Map user spellings such as 'GokuNEmu-N' or 'n' to a VARIANTS key."""
+    name = str(variant).strip()
+    if name.lower().startswith("gokunemu"):
+        name = name[len("gokunemu"):].lstrip("-_ ")
+    name = name or "combined"
+    key = "combined" if name.lower() == "combined" else name.upper()
+    if key not in VARIANTS:
+        raise ValueError(
+            f"Unknown variant {variant!r}; choose 'combined' (default), 'W' or 'N'"
+        )
+    return key
+
+
 class MatterPowerEmulator:
     """
     Emulator class to predict the matter power spectrum P(k, z).
-    Routes inputs between narrow- and wide-box model families and blends their L1/L2 ranges.
+
+    Parameters
+    ----------
+    device : str
+        Torch device used for inference (default 'cpu').
+    variant : str
+        'combined' (default): GokuNEmu, trained on the Goku-W and Goku-N data together.
+        'W': GokuNEmu-W, trained on Goku-W only.
+        'N': GokuNEmu-N, trained on Goku-N only (narrow parameter box).
     """
 
-    def __init__(self, device: str = 'cpu'):
+    def __init__(self, device: str = 'cpu', variant: str = 'combined'):
         """
         Initialize emulator by loading neural network models and preparing redshift bins and stitching indices.
         """
+        self.variant = _normalize_variant(variant)
+        config = VARIANTS[self.variant]
+
         # Redshift bin setup
         lna = np.linspace(0, -np.log(1 + 3), 30)
         zs_uniform = 1 / np.exp(lna) - 1
         zs_manual = np.array([0, 0.2, 0.5, 1, 2, 3])
         self.z_bins = np.unique(np.concatenate((zs_uniform, zs_manual)))
 
-        # Load the wide- and narrow-box nonlinear emulators. Inputs in the
-        # Goku-N box use N; all other inputs use W.
-        self._nonlinear_emulators = {
-            "W": self._load_nonlinear_emulator("W", sharpness=4, device=device),
-            "N": self._load_nonlinear_emulator("N", sharpness=6, device=device),
-        }
-        self._n_bounds = np.loadtxt(str(files("gokunemu").joinpath("input_limits-N.txt")))
+        # Nonlinear emulator: L1 (large scales) and L2 (small scales) paths
+        prefix = config["prefix"]
+        bounds_path = str(files("gokunemu").joinpath(f"input_limits-{config['bounds']}.txt"))
+        self.bounds = np.loadtxt(bounds_path)
+        self.emu1 = gokunet_df_ratio(
+            path_LF=str(files("gokunemu").joinpath(f"models/{prefix}L1A/best_model.pth")),
+            path_LHr=str(files("gokunemu").joinpath(f"models/{prefix}L1HAr/best_model.pth")),
+            bounds_path=bounds_path,
+            device=device
+        )
+        self.emu2 = gokunet_df_ratio(
+            path_LF=str(files("gokunemu").joinpath(f"models/{prefix}L2/best_model.pth")),
+            path_LHr=str(files("gokunemu").joinpath(f"models/{prefix}L2Hr/best_model.pth")),
+            bounds_path=bounds_path,
+            device=device
+        )
 
-        # Preserve the existing internal attributes for compatibility.
-        self.emu1 = self._nonlinear_emulators["W"]["emu1"]
-        self.emu2 = self._nonlinear_emulators["W"]["emu2"]
-        self.weights = self._nonlinear_emulators["W"]["weights"]
-        self.k = self._nonlinear_emulators["W"]["k"]
-        self.i_1_cut = self._nonlinear_emulators["W"]["i_1_cut"]
-        self.i_2_cut = self._nonlinear_emulators["W"]["i_2_cut"]
+        # L1/L2 stitching: sigmoid blend over the overlapping k range
+        k1 = self.emu1.k
+        k2 = self.emu2.k
+        self.i_1_cut = np.where(k1 <= k2.min())[0][-1]
+        self.i_2_cut = np.where(k2 > k1.max())[0][0]
+        k_com = k1[self.i_1_cut:]
+        self.k = np.concatenate((k1, k2[self.i_2_cut:]))
+        self.weights = sigmoid_ramp(k_com, k_com[0], k_com[-1], sharpness=config["sharpness"])
 
-        if not np.array_equal(self.k, self._nonlinear_emulators["N"]["k"]):
-            raise ValueError("GokuNEmu-W and GokuNEmu-N must use the same output k grid")
-
-        bounds_path = "input_limits-W.txt"
         self.emu_lin = gokunet_df_ratio(
             path_LF=str(files("gokunemu").joinpath("models/W_L2_linear/best_model.pth")),
-            bounds_path=str(files("gokunemu").joinpath(bounds_path)),
+            bounds_path=str(files("gokunemu").joinpath("input_limits-W.txt")),
             device=device
         )
 
@@ -77,49 +118,19 @@ class MatterPowerEmulator:
         pf_correction_file = "pplusf_0195.npy"
         self.alpha_pf = np.load(str(files("gokunemu").joinpath(pf_correction_file)))
 
-    def _load_nonlinear_emulator(self, family, sharpness, device):
-        """Load one model family and prepare its L1/L2 stitching metadata."""
-        bounds_path = str(files("gokunemu").joinpath(f"input_limits-{family}.txt"))
-        emu1 = gokunet_df_ratio(
-            path_LF=str(files("gokunemu").joinpath(f"models/{family}_L1A/best_model.pth")),
-            path_LHr=str(files("gokunemu").joinpath(f"models/{family}_L1HAr/best_model.pth")),
-            bounds_path=bounds_path,
-            device=device
+    def _warn_out_of_bounds(self, cosmo_params):
+        """Warn when inputs lie outside the training box of the loaded variant."""
+        outside = np.any(
+            (cosmo_params < self.bounds[:, 0]) | (cosmo_params > self.bounds[:, 1]),
+            axis=1,
         )
-        emu2 = gokunet_df_ratio(
-            path_LF=str(files("gokunemu").joinpath(f"models/{family}_L2/best_model.pth")),
-            path_LHr=str(files("gokunemu").joinpath(f"models/{family}_L2Hr/best_model.pth")),
-            bounds_path=bounds_path,
-            device=device
-        )
-
-        k1 = emu1.k
-        k2 = emu2.k
-        i_1_cut = np.where(k1 <= k2.min())[0][-1]
-        i_2_cut = np.where(k2 > k1.max())[0][0]
-        k_com = k1[i_1_cut:]
-
-        return {
-            "emu1": emu1,
-            "emu2": emu2,
-            "i_1_cut": i_1_cut,
-            "i_2_cut": i_2_cut,
-            "k": np.concatenate((k1, k2[i_2_cut:])),
-            "weights": sigmoid_ramp(k_com, k_com[0], k_com[-1], sharpness=sharpness),
-        }
-
-    def _predict_nonlinear(self, emulator, cosmo_params):
-        """Predict and blend the L1/L2 spectra for one emulator family."""
-        _, Pk1 = emulator["emu1"].predict(cosmo_params)
-        _, Pk2 = emulator["emu2"].predict(cosmo_params)
-        i_1_cut = emulator["i_1_cut"]
-        i_2_cut = emulator["i_2_cut"]
-        Pk_blend = blend_predictions(
-            Pk1[:, :, i_1_cut:],
-            Pk2[:, :, :i_2_cut],
-            emulator["weights"],
-        )
-        return np.concatenate((Pk1[:, :, :i_1_cut], Pk_blend, Pk2[:, :, i_2_cut:]), axis=2)
+        if np.any(outside):
+            name = "GokuNEmu" if self.variant == "combined" else f"GokuNEmu-{self.variant}"
+            warnings.warn(
+                f"{outside.sum()} of {len(outside)} input cosmologies lie outside the "
+                f"{name} parameter box; predictions there are extrapolations.",
+                stacklevel=3,
+            )
 
     def _expand_params(self, cosmo_params, Om, Ob, hubble, As, ns, w0, wa, mnu, Neff, alphas):
         if cosmo_params is None:
@@ -152,27 +163,17 @@ class MatterPowerEmulator:
         """
         # Expand cosmological parameters to 2D array if needed
         cosmo_params = self._expand_params(cosmo_params, Om, Ob, hubble, As, ns, w0, wa, mnu, Neff, alphas)
-        n_samples = cosmo_params.shape[0]
+        self._warn_out_of_bounds(cosmo_params)
 
-        # Route each input independently: N inside the Goku-N box, W otherwise.
-        use_n = np.all(
-            (cosmo_params >= self._n_bounds[:, 0]) &
-            (cosmo_params <= self._n_bounds[:, 1]),
-            axis=1,
+        # Predict the L1 and L2 spectra on the full redshift grid and blend them
+        _, Pk1 = self.emu1.predict(cosmo_params)
+        _, Pk2 = self.emu2.predict(cosmo_params)
+        Pk_blend = blend_predictions(
+            Pk1[:, :, self.i_1_cut:], Pk2[:, :, :self.i_2_cut], self.weights
         )
-        Pk = None
-        for family, mask in (("N", use_n), ("W", ~use_n)):
-            if not np.any(mask):
-                continue
-            family_prediction = self._predict_nonlinear(
-                self._nonlinear_emulators[family], cosmo_params[mask]
-            )
-            if Pk is None:
-                Pk = np.empty(
-                    (n_samples, *family_prediction.shape[1:]),
-                    dtype=family_prediction.dtype,
-                )
-            Pk[mask] = family_prediction
+        Pk = np.concatenate(
+            (Pk1[:, :, :self.i_1_cut], Pk_blend, Pk2[:, :, self.i_2_cut:]), axis=2
+        )
 
         # apply P+F correction
         Pk *= self.alpha_pf

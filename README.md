@@ -4,13 +4,13 @@
 
 The nonlinear matter power spectrum describes how matter clusters across cosmic scales and is a key link between cosmological models and observations of large-scale structure and gravitational lensing. GokuNEmu provides fast predictions across a broad cosmological parameter space—including models with dynamical dark energy and massive neutrinos—so users can explore and constrain cosmology without running a new, computationally expensive $N$-body simulation for every parameter choice. **GokuNEmu is the fastest matter power spectrum emulator, taking approximately 1 millisecond per single-cosmology evaluation**; see the [speed benchmark](examples/speed_benchmark.ipynb).
 
-> **Post-publication update:** The current package no longer uses the models trained on the full combined data set. It now builds both **GokuNEmu-N** and **GokuNEmu-W** internally from the corresponding `N_L*` and `W_L*` models. Inputs within the Goku-N parameter box are evaluated with GokuNEmu-N; all other inputs are evaluated with GokuNEmu-W. The L1-L2 transition uses sigmoid sharpness 6 for GokuNEmu-N and 4 for GokuNEmu-W. The new models were trained using updated, more robust T2N-MusE methods introduced before [commit `49acdc1`](https://github.com/astro-YYH/T2N-MusE/commit/49acdc1514e838bc41e6bed48856a4a7e2371155). The training data were also updated: the power spectra were regenerated with `pmesh` on higher-resolution grids, improving their accuracy at the smallest scales (highest $k$) by reducing aliasing effects. In addition, inference was accelerated to approximately 1 millisecond per single-cosmology evaluation. This routing is automatic and does not change the user interface described below.
+> **Post-publication update:** By default, the package now loads **GokuNEmu**, the emulator trained on the Goku-W and Goku-N data together, as in the paper. **GokuNEmu-W** (trained on Goku-W only) and **GokuNEmu-N** (trained on Goku-N only) are loaded only when requested with `variant="W"` or `variant="N"` (see [Usage](#usage)). All three were retrained on training data corrected for an initial-condition artifact in the Goku simulations ([T2N-MusE commit `28157e7`](https://github.com/astro-YYH/T2N-MusE/commit/28157e7); see `data/IC_CORRECTIONS.md` there), using the updated, more robust T2N-MusE methods introduced before [commit `49acdc1`](https://github.com/astro-YYH/T2N-MusE/commit/49acdc1514e838bc41e6bed48856a4a7e2371155). The L1-L2 transition uses sigmoid sharpness 3 for GokuNEmu, 4 for GokuNEmu-W and 6 for GokuNEmu-N. The training power spectra were regenerated with `pmesh` on higher-resolution grids, improving their accuracy at the smallest scales (highest $k$) by reducing aliasing effects. In addition, inference was accelerated to approximately 1 millisecond per single-cosmology evaluation.
 
 ### Updated leave-one-out validation
 
-![Updated leave-one-out cross-validation errors for GokuNEmu-W and GokuNEmu-N](docs/images/updated_LOOCV.png)
+![Updated leave-one-out cross-validation errors for GokuNEmu, GokuNEmu-W and GokuNEmu-N](docs/images/updated_LOOCV.png)
 
-*Leave-one-out cross-validation fractional mean absolute errors for the updated GokuNEmu-W and GokuNEmu-N models, shown across scale and redshift in the same format as the paper. The gray band marks the 1% error region.*
+*Leave-one-out cross-validation fractional mean absolute errors of the retrained emulators, shown across scale and redshift in the same format as the paper. Left: GokuNEmu on the Goku-W (top) and Goku-N (bottom) high-fidelity test sets. Right: GokuNEmu-W (top) and GokuNEmu-N (bottom) on their own test sets. Lines show the mean over the held-out cosmologies and bands their range; the gray band marks the 1% error region.*
 
 ## Cosmological parameter space
 
@@ -52,6 +52,21 @@ Example notebooks are provided in the `examples/` directory:
 
 - `example.ipynb`: Demonstrates how to use GokuNEmu for predicting the nonlinear matter power spectrum.
 - `speed_benchmark.ipynb`: Benchmarks the runtime performance.
+
+```python
+import numpy as np
+from gokunemu import MatterPowerEmulator
+
+emu = MatterPowerEmulator()               # GokuNEmu (default)
+# emu = MatterPowerEmulator(variant="W")  # GokuNEmu-W
+# emu = MatterPowerEmulator(variant="N")  # GokuNEmu-N (Goku-N parameter box only)
+
+k, Pk = emu.get_matter_power(Om=0.3, Ob=0.05, hubble=0.7, As=2.1e-9, ns=0.96,
+                             w0=-1.0, wa=0.0, mnu=0.06, Neff=3.044, alphas=0.0,
+                             redshifts=np.array([0.0, 1.0]))
+```
+
+GokuNEmu and GokuNEmu-W cover the Goku-W parameter box below; GokuNEmu-N covers the narrower Goku-N box (`gokunemu/input_limits-N.txt`). A warning is issued for inputs outside the box of the loaded emulator.
 
 ## Training data
 The data used as the training set for the emulator are available at https://github.com/astro-YYH/T2N-MusE.
