@@ -12,6 +12,19 @@ The nonlinear matter power spectrum describes how matter clusters across cosmic 
 
 *Leave-one-out cross-validation fractional mean absolute errors of the retrained emulators, shown across scale and redshift in the same format as the paper. Left: GokuNEmu on the Goku-W (top) and Goku-N (bottom) high-fidelity test sets. Right: GokuNEmu-W (top) and GokuNEmu-N (bottom) on their own test sets. Lines show the mean over the held-out cosmologies and bands their range; the gray band marks the 1% error region.*
 
+### Updated comparison with Dark Emulator 2
+
+![Ratios of GokuNEmu 0.1.10 and 0.3.0 to Dark Emulator 2 for 500 cosmologies at z = 0](docs/images/dark_emulator2_comparison.png)
+
+*Ratio of GokuNEmu to Dark Emulator 2 for the nonlinear (top) and linear (bottom) total-matter power spectrum at $z=0$, for 500 flat $w_0w_a$CDM $+\sum m_\nu$ cosmologies drawn from the parameter volume supported by both emulators. Left: release 0.1.10, the release available when [Tanaka et al. (2026)](https://arxiv.org/abs/2605.28596) made their comparison; right: 0.3.0. Colors give $\sum m_\nu$, black lines the median and dashed lines $\pm1\%$.*
+
+Tanaka et al. (2026) compared GokuNEmu with their Dark Emulator 2 (their figure 24). We repeat that comparison for the retrained emulator, using the sampler, parameter conversion and validity cuts of their comparison notebooks, with Dark Emulator 2 1.2.1, $N_\mathrm{eff}=3.044$ and $\alpha_s=0$. Dark Emulator 2 uses three degenerate neutrinos, whereas GokuNEmu was trained on simulations with the normal mass ordering. The script is [`docs/comparisons/compare_dark_emulator2.py`](docs/comparisons/compare_dark_emulator2.py); the numbers below are in [`dark_emulator2_summary.json`](docs/comparisons/dark_emulator2_summary.json), where the deviation of a cosmology is its largest $|P_\mathrm{GokuNEmu}/P_\mathrm{DE2}-1|$ within a $k$ band.
+
+- **Nonlinear spectra.** For $k\le3\,h\,\mathrm{Mpc}^{-1}$ and $0\le z\le1$, GokuNEmu 0.3.0 and Dark Emulator 2 agree to about 2%: in each $k$ band the deviations have a median of 1.2–2.0% and a 95th percentile of at most 3.1% (0.1.10: 1.2–2.0% and 3.3%). At $3\le k\le10\,h\,\mathrm{Mpc}^{-1}$ the 95th percentile stays below 4.2% at $z=0.5$ and 1 but grows to 12% at $z=0$ (10.5% with 0.1.10).
+- **Large scales.** Below $k\approx0.1\,h\,\mathrm{Mpc}^{-1}$, percent-level features are common to all cosmologies. They are consistent with residual sample variance in the Goku training simulations, which all share one random seed.
+- **Linear spectra.** The median deviation is below 1% in every band, and the 95th percentile reaches 1.9% around the BAO wiggles. The ratio rises with $\sum m_\nu$ by 2.2–2.7% per eV at $k\approx0.1$–$0.3\,h\,\mathrm{Mpc}^{-1}$ (1.9–2.3% for 0.1.10), and the nonlinear ratio of 0.3.0 shows a similar trend. The ratio of the nonlinear boosts $P_\mathrm{NL}/P_\mathrm{lin}$ varies with $\sum m_\nu$ by at most 1.9% per eV in both releases, below 1% across the sampled range $0\le\sum m_\nu\le0.5$ eV. The trend therefore arises mainly at the level of the linear spectra; Tanaka et al. suggest the different neutrino mass orderings as one contributor.
+- **Effect of the retraining.** Relative to 0.1.10, 0.3.0 lowers the predictions for $\sum m_\nu<0.06$ eV by 0.5–1.0% (median at $z=0$, $0.03\le k\le3\,h\,\mathrm{Mpc}^{-1}$) and changes those for $\sum m_\nu>0.3$ eV by less than 0.5%. These shifts are smaller than the differences between the two emulators, so the comparison changes little.
+
 ## Cosmological parameter space
 
 GokuNEmu takes ten cosmological parameters. The bounds of the broad **Goku-W** parameter space are:
